@@ -1,28 +1,136 @@
 #! /usr/bin/expect -f
-spawn ssh -o PubkeyAuthentication=no 192.168.192.201 -l user
+
+set server [lindex $argv 0]
+set server_octet 0
+
+if {$server == 1} {
+  set server_octet 250
+}
+if {$server == 2} {
+  set server_octet 251
+}
+if {$server == 3} {
+  set server_octet 252
+}
+if {$server == 4} {
+  set server_octet 253
+}
+
+spawn ssh -o PubkeyAuthentication=no 192.168.192.$server_octet -l user
 expect "user"
 send "password\n"
 
-while 1 {
-  interact {
-    -o -nobuffer "Firmware has been copied and installed successfully" { send "firmware select alternate\r";
-      expect -re "0/(FMC0|FMC1|ME5100|ME5200):";
-      expect -re "0/(FMC0|FMC1|ME5100|ME5200):";
-      send "reload system\r";
-      expect "Do you really want to reload system?";
-      send "y\r";
-      return }
-    -nobuffer "     System successfully started" { send "admin\r";
-                                              expect "Password:";
-                                              send "password\r";
-                                              exec sh -c "notify-send 'Device started'";
-                                              return }
-    -nobuffer "Enter remote server password" { send "user1\r\r\r";
-                                               return }
-    -nobuffer "user1@192.168.192.13's password:" { send "user1\r";
-                                                   return }
-    -nobuffer "Are you sure you want to continue connecting" { send "yes\r";
-                                                               return }
-    eof exit
+proc quit_device {} {
+  send "\x01"
+  send "zx\r"
+}
+
+proc reload_to_new_firm {} {
+  send "firmware select alternate\r";
+  expect -re "0/(FMC0|FMC1|ME5100|ME5200):";
+  send "reload system\r";
+  expect "Do you really want to reload system?";
+  send "y\r";
+}
+
+proc device_login_after_reboot {} {
+  send "admin\r";
+  expect "Password:";
+  send "password\r";
+  exec sh -c "notify-send 'Device started'"; 
+}
+
+
+proc exec_command {command} {
+  send "$command\r"
+  expect {
+    "#" { return }
+    "More" { send "r"; expect "#" }
   }
+}
+
+proc enter_config_view {} {
+  exec_command "configure"
+}
+
+proc exit_config_view {} {
+  exec_command "exit"
+}
+
+proc load_test {test_name} {
+  set f [open $test_name r]
+  set config_commands [split [read $f] "\n"]
+  close $f
+
+  return $config_commands
+}
+
+proc apply_test {string_list} {
+  foreach cmd $string_list {
+    exec_command "$cmd"
+  }
+  send "commit\r"
+}
+
+proc verify_test {} {
+  #exp_internal 1 -f debexp
+  set timeout 60
+  expect  {
+    "Tunnel" { send_user "//Having tunnel//" }
+    timeout { send_user "//Test failed//" } 
+  }
+  set timeout default
+  #exp_internal 0
+}
+
+proc rootshell {} {
+  send "do rootshell\r"
+  expect "Password:"
+  send "password\r"
+  expect "admin]"
+}
+
+proc clear_log {} {
+  send "do clear logging\r"
+  expect "to clear all system logs"
+  send "y\r"
+}
+
+proc story {} {
+  set restore_test [load_test "test_snippets/restore_state.txt"]
+  set st_trans [load_test "test_snippets/start_transport.txt"]
+  set st_bgp [load_test "test_snippets/start_bgp.txt"]
+  set cr_pol [load_test "test_snippets/create_policy.txt"]
+  set lpm [load_test "test_snippets/lpm.txt"]
+  enter_config_view
+  send_user "\nTesting menu:\n"
+  send_user "0) restore testing state\n"
+  send_user "1) start transport\n"
+  send_user "2) start bgp\n"
+  send_user "3) create policy\n"
+  send_user "4) add lpm to policy\n"
+  expect_user {
+    "0" { apply_test $restore_test }
+    "1" { apply_test $st_trans } 
+    "2" { clear_log ; apply_test $st_bgp } 
+    "3" { clear_log ; apply_test $cr_pol } 
+    "4" { clear_log ; apply_test $lpm } 
+  }
+  exit_config_view
+# set rsvp2_test [load_test "rsvp2_test.txt"]
+# apply_test $rsvp_test
+# verify_test
+# apply_test $rsvp2_test
+# verify_test
+}
+
+interact {
+  "~p" story
+  "~q" quit_device
+  -o
+  -nobuffer "Firmware has been copied and installed successfully" reload_to_new_firm
+  -nobuffer "*****     System successfully started     *****" device_login_after_reboot
+  -nobuffer "Enter remote server password" { send "user1\r"; }
+  -nobuffer "user1@192.168.192.13's password:" { send "user1\r"; }
+  -nobuffer "Are you sure you want to continue connecting" { send "yes\r"; }
 }

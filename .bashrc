@@ -128,3 +128,5 @@ case $- in
       *) return;;
 esac
 stty -ixon # Disable flow control
+
+[ -f "/home/default/.ghcup/env" ] && source "/home/default/.ghcup/env" # ghcup-env
